@@ -465,14 +465,20 @@ export function partnerDebts(db: Db): PartnerDebt[] {
 /**
  * Расшифровка расчёта с партнёром по месяцам (по Москве): что набежало за месяц
  * и сколько владелец должен на его конец. Плюс сами операции расчёта — расходы,
- * оплаченные партнёром, и выплаты в обе стороны.
+ * оплаченные партнёром, выплаты в обе стороны и выплаты рефоводам.
+ *
+ * referrers — сколько из расходов владельца ушло рефоводам (referrers.ts): это
+ * часть expenseOwner, а не отдельное слагаемое, и долг (owedFrom) от неё не
+ * меняется. Показывается отдельно, потому что эти расходы партнёр сам не видит:
+ * выплаты отмечает владелец, и по строке «в т.ч. рефоводам» их можно сверить.
  */
 export function partnerSettlement(db: Db, projectId: number) {
   const p = partnerProject(db, projectId);
   const rows = db
-    .prepare(`SELECT strftime('%Y-%m', (at + 10800000) / 1000, 'unixepoch') AS month, ${PARTNER_SUMS}
+    .prepare(`SELECT strftime('%Y-%m', (at + 10800000) / 1000, 'unixepoch') AS month, ${PARTNER_SUMS},
+                     COALESCE(SUM(CASE WHEN kind = 'expense' AND source = 'referrers' THEN gross_rub END), 0) AS referrers
               FROM operations WHERE project_id = ? GROUP BY month ORDER BY month`)
-    .all(p.id) as (PartnerSums & { month: string })[];
+    .all(p.id) as (PartnerSums & { month: string; referrers: number })[];
   let balance = 0;
   const months = rows.map((r) => {
     const accrued = owedFrom({ ...r, paidOut: 0, paidIn: 0 }, p.partnerPct);
@@ -480,14 +486,14 @@ export function partnerSettlement(db: Db, projectId: number) {
     return { ...r, accrued, owed: balance };
   });
   const ops = db
-    .prepare(`SELECT o.id, o.kind, o.at, o.category_id AS categoryId, o.note, o.gross_rub AS grossRub,
+    .prepare(`SELECT o.id, o.kind, o.at, o.category_id AS categoryId, o.note, o.gross_rub AS grossRub, o.source,
                      o.paid_amount AS paidAmount, o.paid_currency AS paidCurrency,
                      (SELECT wallet_id FROM entries e WHERE e.op_id = o.id LIMIT 1) AS walletId
               FROM operations o
-              WHERE o.project_id = ? AND (o.kind IN ('payout', 'payin') OR o.paid_by = 'partner')
+              WHERE o.project_id = ? AND (o.kind IN ('payout', 'payin') OR o.paid_by = 'partner' OR o.source = 'referrers')
               ORDER BY o.at DESC, o.id DESC LIMIT 200`)
     .all(p.id);
-  return { ...partnerDebts(db).find((d) => d.projectId === p.id)!, months, ops };
+  return { ...partnerDebts(db).find((d) => d.projectId === p.id)!, referrers: months.reduce((s, m) => s + m.referrers, 0), months, ops };
 }
 
 export interface MonthReport {

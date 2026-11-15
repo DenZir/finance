@@ -161,6 +161,10 @@
             </div>
           </div>
         </article>
+        <article class="card" id="refCard">
+          <div class="card-h"><span class="card-idx">02 / рефоводы</span><div class="card-tt"><h2 class="card-t">Выплаты рефоводам — провести</h2><div class="card-s">Выплаты отмечены в аналитике. «Провести» — расход «Рефоводы VPN» проекта VPN с кошелька, с которого ушли деньги: половину вместе с комиссией перевода несёт партнёр по проекту</div></div></div>
+          <div id="refPayouts"></div>
+        </article>
       </section>
       <section class="screen" id="scr-partner">
         <div id="partner"></div>
@@ -243,6 +247,27 @@
     <p id="payHint" class="hint"></p>
     <p id="payError" class="err" hidden></p>
     <div class="dlg-f"><button class="btn" type="button" data-close>Отмена</button><button class="btn btn-primary" type="submit">Записать</button></div>
+  </form>
+</dialog>
+
+<dialog id="refDlg" class="dlg">
+  <form id="refForm" method="dialog" novalidate>
+    <div class="dlg-h"><h3>Провести выплату</h3><button class="icon" type="button" data-close aria-label="Закрыть">×</button></div>
+    <p id="refDesc" class="muted pay-deal"></p>
+    <div class="fields">
+      <label>С какого кошелька<select name="walletId"></select></label>
+      <label>Время перевода, МСК<input type="datetime-local" name="at" required></label>
+      <label id="refAmountLabel">Отправлено<input name="amount" inputmode="decimal" required autocomplete="off"></label>
+      <label id="refFeeLabel">Комиссия перевода<input name="fee" inputmode="decimal" autocomplete="off" placeholder="0"></label>
+    </div>
+    <p id="refHint" class="hint"></p>
+    <div id="refWarn" class="ask" hidden></div>
+    <div id="refAsk" class="ask" hidden>
+      <p id="refAskText"></p>
+      <div class="ask-b"><button class="btn btn-primary" type="button" id="refAskYes">Так и отправлено — провести</button><button class="btn ghost" type="button" id="refAskNo">Исправлю «отправлено»</button></div>
+    </div>
+    <p id="refError" class="err" hidden></p>
+    <div class="dlg-f"><button class="btn" type="button" data-close>Отмена</button><button class="btn btn-primary" type="submit">Провести</button></div>
   </form>
 </dialog>
 

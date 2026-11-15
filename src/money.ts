@@ -8,13 +8,17 @@ export const MICRO = 1_000_000;
 /**
  * Ошибка ввода — текст для владельца. code — для страницы, когда ей мало текста
  * и нужно предложить действие: 'new_link' — «всего» по ссылке меньше прошлого,
- * и страница спрашивает «Это новая ссылка?» (welcome.ts).
+ * и страница спрашивает «Это новая ссылка?» (welcome.ts). status — ответ HTTP,
+ * когда это не опечатка в поле, а состояние учёта: 404 — такой записи нет, 409 —
+ * сделать это сейчас нельзя (referrers.ts: выплата уже проведена, отменена).
  */
 export class MoneyInputError extends Error {
   readonly code: string | undefined;
-  constructor(message: string, code?: string) {
+  readonly status: number;
+  constructor(message: string, code?: string, status = 400) {
     super(message);
     this.code = code;
+    this.status = status;
   }
 }
 

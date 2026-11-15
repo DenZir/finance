@@ -143,6 +143,9 @@ function opCard(db: Db, opId: number): Card | null {
   };
 }
 
+const REFERRER_WORD = /рефовод/i;
+const REFERRER_HINT = 'Выплаты рефоводам оформляются кнопкой «Выплатить» в аналитике, а здесь проводятся на экране «VPN — разобрать».';
+
 export class QuickEntry {
   private drafts = new Map<string, Draft>();
   /** сообщение бота → черновик в нём */
@@ -154,6 +157,10 @@ export class QuickEntry {
   async start(text: string): Promise<Outcome | null> {
     const parsed = parseQuick(text);
     if (!parsed) return null;
+    // Выплата рефоводу — не строка расхода: её отмечают в аналитике, откуда она
+    // приходит сюда с номером, и проводят на странице. Записанная ещё и строкой,
+    // она легла бы расходом дважды.
+    if (REFERRER_WORD.test(text)) return { text: REFERRER_HINT };
     const { db, now } = this.deps;
     let wallet = pickWallet(listWallets(db), parsed.currency);
     if (!wallet) return { text: 'Кошельков нет — заведите их на странице «Деньги».' };
@@ -410,7 +417,8 @@ export class QuickEntry {
     };
     let keyboard: Keyboard;
     if (view === 'cat') {
-      keyboard = choose(listCategories(db).filter((c) => c.kind === d.kind).map((c) => ({ id: c.id, label: c.name, on: c.id === d.categoryId })), 'c');
+      // «Рефоводы VPN» пишет только «Провести» на странице — в выборе вида его нет
+      keyboard = choose(listCategories(db).filter((c) => c.kind === d.kind && c.code !== 'vpn_referrers').map((c) => ({ id: c.id, label: c.name, on: c.id === d.categoryId })), 'c');
     } else if (view === 'proj') {
       keyboard = partner || isSettlement(d.kind)
         ? choose(partnerProjects(db).map((p) => ({ id: p.id, label: p.name, on: p.id === d.projectId })), 'p')

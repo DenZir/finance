@@ -19,6 +19,7 @@ import {
 import { currentRate, type RateFetcher } from './rates.js';
 import { adDebts, bulkMark, listDeals, payDeal, payDeals, setBarter, setDealPerson, setWaiting } from './ads.js';
 import { listSkipped, listUnsorted, resolveVpn, restoreVpn } from './vpn.js';
+import { bookReferrerPayout, listReferrerPayouts } from './referrers.js';
 import { createRecurring, deleteRecurring, listRecurring, payRecurring, skipRecurring, updateRecurring } from './recurring.js';
 import { partnerCheck, partnerCounted, partnerWallet } from './partner.js';
 import { createWelcome, deleteFix, deleteWelcome, deleteWelcomeLink, fixWelcome, listWelcome, newWelcomeLink, payFix, updateWelcome, welcomeDebts } from './welcome.js';
@@ -30,7 +31,8 @@ const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 
 export interface AppDeps {
   db: Db;
-  config: Pick<Config, 'botToken' | 'botUsername' | 'ownerIds'>;
+  /** vpnProject — необязательный: без него выплаты рефоводам не проводятся (referrers.ts) */
+  config: Pick<Config, 'botToken' | 'botUsername' | 'ownerIds'> & { vpnProject?: string | null };
   fetchRate: RateFetcher;
   now?: () => number;
 }
@@ -307,6 +309,25 @@ export function createApp({ db, config, fetchRate, now = Date.now }: AppDeps) {
     }
   });
 
+  // Выплаты рефоводам VPN: отмечены в аналитике, здесь проводятся расходом проекта VPN.
+  app.get('/api/vpn/referrer-payouts', (_req, res) => {
+    res.json(listReferrerPayouts(db, config.vpnProject));
+  });
+
+  // amount и fee — в валюте кошелька; курс — рубли выплаты ÷ отправленное, его не вписывают.
+  app.post('/api/vpn/referrer-payouts/book', (req, res) => {
+    const b = req.body ?? {};
+    const at = Number(b.at);
+    res.json(bookReferrerPayout(db, {
+      ref: String(b.ref ?? ''),
+      walletId: reqId(b.walletId, 'кошелёк'),
+      amount: parseAmount(b.amount),
+      fee: b.fee === undefined || b.fee === null || String(b.fee).trim() === '' ? 0 : parseAmount(b.fee, { allowZero: true }),
+      at: Number.isFinite(at) && at > 0 ? at : now(),
+      confirmRate: b.confirmRate === true,
+    }, config.vpnProject, now()));
+  });
+
   // Несколько мест одним переводом; refs и что из них оплачивается, решает payDeals.
   app.post('/api/ad-deals/pay-many', async (req, res, next) => {
     try {
@@ -490,7 +511,7 @@ export function createApp({ db, config, fetchRate, now = Date.now }: AppDeps) {
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof MoneyInputError) {
       // code — когда странице мало текста и нужно предложить действие (new_link)
-      res.status(400).json(err.code ? { error: err.message, code: err.code } : { error: err.message });
+      res.status(err.status).json(err.code ? { error: err.message, code: err.code } : { error: err.message });
       return;
     }
     console.error('[server] ошибка:', err);

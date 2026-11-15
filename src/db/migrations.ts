@@ -389,4 +389,33 @@ export const MIGRATIONS: readonly string[] = [
   -- по ней waiting_at / barter_at; ручные отметки — только у сделок без неё.
   ALTER TABLE ad_deals ADD COLUMN pay_mode TEXT;
   `,
+  `
+  -- Выплаты рефоводам VPN из аналитики (владелец, 2026-11-15; referrers.ts).
+  -- Рефовод приводит людей в VPN-бот за долю их оплат; выплату ему отмечают в
+  -- аналитике, а здесь её проводят расходом проекта VPN — половину несёт партнёр
+  -- по проекту. Ссылки на people нет: рефовод — не должник и не контакт рекламы.
+  --
+  -- Вид расхода — по коду, как остальные нужные импортам. Если владелец уже
+  -- завёл вид с таким названием руками, код получает он, а не двойник рядом.
+  UPDATE categories SET code = 'vpn_referrers'
+    WHERE id = (SELECT MIN(id) FROM categories WHERE kind = 'expense' AND name = 'Рефоводы VPN' AND code IS NULL AND archived = 0);
+  INSERT INTO categories (kind, name, code)
+    SELECT 'expense', 'Рефоводы VPN', 'vpn_referrers'
+    WHERE NOT EXISTS (SELECT 1 FROM categories WHERE code = 'vpn_referrers');
+
+  CREATE TABLE referrer_payouts (
+    ref           TEXT PRIMARY KEY,           -- номер выплаты в аналитике
+    project       TEXT    NOT NULL,           -- имя проекта рефовода там же
+    referrer      TEXT    NOT NULL,           -- «Иван (@ivan)»
+    paid_on       TEXT    NOT NULL,           -- ГГГГ-ММ-ДД, день выплаты
+    created_at    TEXT    NOT NULL,           -- ISO: когда в аналитике нажали «Выплатить»
+    amount        INTEGER NOT NULL,           -- ₽-микро: сколько начислено и выплачено
+    method        TEXT    NOT NULL,           -- чем платили: usdt, card…
+    sent_amount   INTEGER,                    -- микро в sent_currency: сколько отправлено
+    sent_currency TEXT,
+    note          TEXT    NOT NULL DEFAULT '',
+    cancelled     INTEGER NOT NULL DEFAULT 0,
+    synced_at     INTEGER NOT NULL
+  );
+  `,
 ];

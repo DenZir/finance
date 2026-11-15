@@ -5,6 +5,7 @@ import { createApp } from './server.js';
 import { httpOrders, importBotprivat } from './import/botprivat.js';
 import { httpDeals, syncDeals } from './ads.js';
 import { httpPayments, syncVpn } from './vpn.js';
+import { httpReferrerPayouts, syncReferrerPayouts } from './referrers.js';
 import { botApi, httpBotCall, startPolling } from './bot/api.js';
 import { createBot } from './bot/index.js';
 
@@ -48,10 +49,21 @@ if (an) {
     if (running) return;
     running = true;
     try {
-      const r = await syncDeals(db, { fetchDeals: httpDeals(an.url, an.key), since: an.since });
-      if (r.added) console.log(`[ads] новых сделок рекламы: ${r.added}`);
-    } catch (err) {
-      console.warn('[ads] tg-analytics недоступна:', err instanceof Error ? err.message : err);
+      try {
+        const r = await syncDeals(db, { fetchDeals: httpDeals(an.url, an.key), since: an.since });
+        if (r.added) console.log(`[ads] новых сделок рекламы: ${r.added}`);
+      } catch (err) {
+        console.warn('[ads] tg-analytics недоступна:', err instanceof Error ? err.message : err);
+      }
+      // Выплаты рефоводам VPN — тем же проходом, но со своим перехватом: аналитика
+      // без этого фида (404 до её обновления) не должна мешать сделкам рекламы.
+      try {
+        const r = await syncReferrerPayouts(db, { fetchPayouts: httpReferrerPayouts(an.url, an.key) });
+        if (r.added) console.log(`[referrers] новых выплат рефоводам: ${r.added}`);
+        if (r.skipped) console.warn(`[referrers] выплат с непонятными полями пропущено: ${r.skipped}`);
+      } catch (err) {
+        console.warn('[referrers] выплаты рефоводам не получены:', err instanceof Error ? err.message : err);
+      }
     } finally {
       running = false;
     }

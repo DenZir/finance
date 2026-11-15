@@ -29,6 +29,9 @@ let picked = new Set(); // сделки, выбранные для отметк�
 let vpnRows = []; // оплаты VPN без платёжки
 let vpnSkipped = []; // отмеченные «Не учитывать»
 let vpnPicked = new Set();
+// выплаты рефоводам VPN из аналитики: ждут «Провести», расходятся и последние проведённые
+let refData = { blocked: null, payouts: [], adjustAt: {} };
+let refTarget = null; // окно «Провести»: { p, at0, confirmRate }
 let partnerRows = []; // расчёт с партнёром по проектам (VPN)
 // Долги по людям (владелец, 2026-10-31): один человек — и реклама, и приветка
 let peopleRows = []; // GET /api/people: сначала с долгом, «без контакта» — последней группой
@@ -72,6 +75,7 @@ async function api(path, init = {}) {
     // code — когда сервер предлагает действие (new_link: «Это новая ссылка?»)
     const err = new Error(body.error || `ошибка ${res.status}`);
     err.code = body.code;
+    err.status = res.status;
     throw err;
   }
   return body;
@@ -130,7 +134,7 @@ const SCREENS = {
   ads: ['Реклама', 'Сделки из аналитики: оплачено, ждём оплату, бартер'],
   welcome: ['Приветка', 'Чужие ссылки в приветке и оплата за заявки'],
   recurring: ['Регулярные расходы', 'Серверы и подписки: в свой день бот присылает черновик'],
-  vpn: ['VPN — разобрать', 'Оплаты VPN, по которым бот не сказал платёжку'],
+  vpn: ['VPN — разобрать', 'Оплаты без платёжки и выплаты рефоводам'],
   partner: ['Партнёр', 'Кто сколько оплатил по проекту с партнёром и кто кому докидывает'],
   wallets: ['Кошельки', 'Платёжки, кабинеты VPN, крипта и карты'],
   report: ['Итоги', 'Доходы, комиссии и расходы по видам — за месяц или год'],
@@ -274,6 +278,7 @@ function renderTodo() {
   const deb = debtCounts();
   const due = recurringRows.filter((r) => r.active && r.state === 'due');
   const vpnSum = vpnRows.reduce((s, p) => s + p.amount, 0);
+  const refs = refCounts();
   const n = (k, one, few, many) => `${k} ${plural(k, one, few, many)}`;
   const items = [
     S.debts.owedToUs && ['people', IC.in, C.green, 'Нам должны', [deb.inPeople ? persons(deb.inPeople) : '', deb.inAds ? `реклама: ${deb.inAds}` : '', deb.inWelcome ? `приветка: ${deb.inWelcome}` : ''].filter(Boolean).join(' · '), `<span class="plus">+${rub(S.debts.owedToUs)}</span>`],
@@ -282,6 +287,8 @@ function renderTodo() {
     unsorted && ['ads', IC.ads, C.blue, 'Сделки не разобраны', 'оплачено, ждём оплату или бартер', String(unsorted)],
     due.length && ['recurring', IC.recurring, C.violet, 'Регулярные — ждут записи', due.slice(0, 3).map((r) => esc(r.name)).join(', ') + (due.length > 3 ? '…' : ''), `≈ ${rub(due.reduce((s, r) => s + (r.rubEstimate ?? 0), 0))}`],
     vpnRows.length && ['vpn', IC.vpn, C.blue, 'VPN — без платёжки', n(vpnRows.length, 'оплата', 'оплаты', 'оплат'), `<span class="plus">+${rub(vpnSum)}</span>`],
+    refs.pending && ['vpn', IC.vpn, C.violet, 'Рефоводы VPN — провести', `${n(refs.pending, 'выплата', 'выплаты', 'выплат')} из аналитики${refData.blocked ? ' · сначала включите импорт оплат VPN' : ''}`, `<span class="minus">−${rub(refs.sum)}</span>`],
+    refs.diverged && ['vpn', IC.vpn, C.amber, 'Рефоводы VPN — расходится с аналитикой', 'выплата отменена там, а операция здесь есть', String(refs.diverged)],
   ].filter(Boolean);
   $('#todo').innerHTML = items.length
     ? items.map(([scr, icon, c, title, sub, v]) => `<button class="todo-it" type="button" data-scr="${scr}"><span class="todo-ic" style="${hueBox(c)}">${icon}</span><span><b>${title}</b><small>${sub}</small></span><span class="v">${v}</span></button>`).join('')
@@ -295,7 +302,7 @@ function renderBadges() {
     welcome: S.welcome.count,
     people: S.debts.people,
     recurring: recurringRows.filter((r) => r.active && r.state === 'due').length,
-    vpn: vpnRows.length,
+    vpn: vpnRows.length + refCounts().pending + refCounts().diverged,
   };
   // приветка с долгом — тоже чей-то долг в «Людях»: не считаем дважды
   n.more = n.people + n.vpn;
@@ -1221,7 +1228,7 @@ function renderPartner() {
       const months = [...p.months].reverse();
       const opRow = (x) => {
         const w = S.wallets.find((y) => y.id === x.walletId);
-        const title = x.kind === 'payout' ? 'Вы докинули партнёру' : x.kind === 'payin' ? 'Партнёр докинул вам' : `${esc(nameOf(S.categories, x.categoryId))} · платил партнёр`;
+        const title = x.kind === 'payout' ? 'Вы докинули партнёру' : x.kind === 'payin' ? 'Партнёр докинул вам' : x.source === 'referrers' ? 'Выплата рефоводу · платили вы' : `${esc(nameOf(S.categories, x.categoryId))} · платил партнёр`;
         const sum = x.kind === 'expense' && x.paidCurrency && x.paidCurrency !== 'RUB' ? `${amt(x.paidAmount, x.paidCurrency)}<small>≈ ${rub(x.grossRub)}</small>` : rub(x.grossRub);
         return `<div class="op"><span class="when">${day(x.at)}</span><div class="what"><b>${title}</b><small>${[w && esc(w.name), esc(x.note)].filter(Boolean).join(' · ') || OP_LABEL[x.kind]}</small></div>
           <div class="sum"><span class="${x.kind === 'payin' ? 'plus' : 'minus'}">${sum}</span></div><button class="del" type="button" data-del="${x.id}" aria-label="Удалить операцию">×</button></div>`;
@@ -1241,6 +1248,7 @@ function renderPartner() {
             ${line('Доход после комиссий', rub(p.income))}
             ${line(`Его доля дохода · ${p.pct}%`, sign(p.incomeShare), 'plus')}
             ${line('Расходы — платили вы', rub(p.expenseOwner))}
+            ${p.referrers ? `<div class="pl-row sub"><span>в т.ч. рефоводам</span><b>${rub(p.referrers)}</b></div>` : ''}
             ${line('Расходы — платил партнёр', rub(p.expensePartner))}
             ${line(`Его доля расходов · ${p.pct}%`, sign(-p.expenseShare), 'minus')}
             ${line('Вернуть ему его расходы', sign(p.expensePartner), 'plus')}
@@ -1254,13 +1262,13 @@ function renderPartner() {
         <div class="card-h"><span class="card-idx">02 / по месяцам</span><div class="card-tt"><h2 class="card-t">Как набегало</h2><div class="card-s">«Набежало» — его доля дохода − его доля расходов + его расходы; «долг» — ваш ему на конец месяца, с выплатами</div></div></div>
         ${months.length ? `<div class="scroll-x"><table>
           <thead><tr><th>Месяц</th><th class="num">Доход</th><th class="num">Платили вы</th><th class="num">Платил он</th><th class="num">Набежало</th><th class="num">Выплаты</th><th class="num">Долг</th></tr></thead>
-          <tbody>${months.map((m) => `<tr><td>${ym(m.month)}</td><td class="num">${rub(m.income)}</td><td class="num">${rub(m.expenseOwner)}</td><td class="num">${rub(m.expensePartner)}</td>
+          <tbody>${months.map((m) => `<tr><td>${ym(m.month)}</td><td class="num">${rub(m.income)}</td><td class="num">${rub(m.expenseOwner)}${m.referrers ? `<br><small class="muted">в т.ч. рефоводам ${rub(m.referrers)}</small>` : ''}</td><td class="num">${rub(m.expensePartner)}</td>
             <td class="num">${sign(m.accrued)}</td><td class="num">${m.paidOut || m.paidIn ? sign(m.paidIn - m.paidOut) : '—'}</td>
             <td class="num ${m.owed > 0 ? 'minus' : m.owed < 0 ? 'plus' : ''}">${m.owed >= 0 ? rub(m.owed) : `он вам ${rub(-m.owed)}`}</td></tr>`).join('')}</tbody>
         </table></div>` : '<div class="empty">Операций по проекту ещё нет.</div>'}
       </article>
       <article class="card">
-        <div class="card-h"><span class="card-idx">03 / операции</span><div class="card-tt"><h2 class="card-t">Его расходы и выплаты</h2><div class="card-s">Расходы, которые оплатил партнёр, и деньги туда и обратно</div></div></div>
+        <div class="card-h"><span class="card-idx">03 / операции</span><div class="card-tt"><h2 class="card-t">Его расходы и выплаты</h2><div class="card-s">Расходы, которые оплатил партнёр, деньги туда и обратно и выплаты рефоводам — их половину несёт он</div></div></div>
         ${p.ops.length ? p.ops.map(opRow).join('') : '<div class="empty">Пока ничего — партнёр ничего не оплачивал, выплат не было.</div>'}
       </article>`;
     })
@@ -1310,7 +1318,7 @@ function openRecurring(r) {
   $('#recurringError').hidden = true;
   $('#recurringTitleDlg').textContent = r ? 'Регулярный расход' : 'Новый регулярный расход';
   f.walletId.innerHTML = S.wallets.filter((w) => !w.archived).map((w) => `<option value="${w.id}">${esc(w.name)} · ${esc(w.currency)}</option>`).join('');
-  f.categoryId.innerHTML = opts(S.categories.filter((c) => c.kind === 'expense'), '—');
+  f.categoryId.innerHTML = opts(S.categories.filter((c) => c.kind === 'expense' && c.code !== 'vpn_referrers'), '—');
   f.projectId.innerHTML = opts(S.projects, '—');
   const cb = S.wallets.find((w) => /cryptobot/i.test(w.name) && !w.role && !w.archived);
   f.name.value = r?.name ?? '';
@@ -1467,6 +1475,143 @@ async function restoreVpn(ref, button) {
   } finally {
     button.disabled = false;
   }
+}
+
+// --- VPN: выплаты рефоводам ---------------------------------------------------------
+// Выплату отмечают в аналитике («Выплатить»); здесь её проводят расходом «Рефоводы
+// VPN» проекта VPN — половину вместе с комиссией перевода несёт партнёр по проекту
+// (referrers.ts). Отменённая в аналитике до проведения сюда не приходит.
+function refCounts() {
+  const pending = refData.payouts.filter((p) => p.state === 'pending');
+  return { pending: pending.length, sum: pending.reduce((s, p) => s + p.amount, 0), diverged: refData.payouts.filter((p) => p.state === 'diverged').length };
+}
+const refSent = (p) => (p.sentAmount && p.sentCurrency ? amt(p.sentAmount, p.sentCurrency) : esc(p.method));
+
+function renderReferrers() {
+  const row = (p) => {
+    const ref = esc(p.ref);
+    const meta = [`выплата №${ref}`, refSent(p), esc(p.note)].filter(Boolean).join(' · ');
+    if (p.state === 'booked')
+      return `<div class="deal done"><span class="when">${isoDay(p.paidOn)}</span>
+        <div class="what"><b>${esc(p.referrer)}</b><small>${meta} · проведена ${stamp(p.opAt)}</small></div>
+        <div class="sum"><span class="minus">−${rub(p.opRub)}</span>${p.opRub !== p.amount ? `<small>выплата ${rub(p.amount)}</small>` : ''}</div></div>`;
+    const warn = p.state === 'diverged'
+      ? '<small class="conflict">Отменена в аналитике — удалите операцию</small>'
+      : p.foreign ? `<small class="conflict">выплата по проекту «${esc(p.project)}», а импорт VPN настроен на другой — проверьте VPN_PROJECT</small>` : '';
+    const act = p.state === 'diverged'
+      ? `<button class="btn" type="button" data-rdel="${p.opId}">Удалить операцию</button>`
+      : refData.blocked || p.foreign ? '' : `<button class="btn btn-primary" type="button" data-rbook="${ref}">Провести</button>`;
+    return `<div class="deal"><span class="when">${isoDay(p.paidOn)}</span>
+      <div class="what"><b>${esc(p.referrer)}</b><small>${meta}</small>${warn}</div>
+      <div class="sum"><span class="minus">−${rub(p.state === 'diverged' ? p.opRub : p.amount)}</span></div>
+      ${act ? `<div class="acts">${act}</div>` : ''}</div>`;
+  };
+  const todo = refData.payouts.filter((p) => p.state !== 'booked');
+  const booked = refData.payouts.filter((p) => p.state === 'booked');
+  const open = $('#refPayouts details')?.open ? ' open' : '';
+  const sum = todo.filter((p) => p.state === 'pending').reduce((s, p) => s + p.amount, 0);
+  $('#refPayouts').innerHTML =
+    (refData.blocked && todo.length
+      ? '<div class="ask ref-block">Сначала включите импорт оплат VPN: в .env «Денег» — VPN_PROJECT, имя проекта VPN из дашборда аналитики. Без дохода, с которого выплата начислена, она только уменьшила бы долг партнёру.</div>'
+      : '') +
+    (todo.length
+      ? `<h3 class="ads-h">Ждут · ${todo.length}${sum ? ` · ${rub(sum)}` : ''}</h3>${todo.map(row).join('')}`
+      : '<div class="empty">Все выплаты рефоводам проведены — новые появятся после «Выплатить» в аналитике.</div>') +
+    (booked.length ? `<details class="vpn-skipped"${open}><summary>Проведены · ${booked.length}</summary>${booked.map(row).join('')}</details>` : '');
+}
+
+// Время перевода — по Москве, до минуты: «2026-11-14T18:00» ↔ UTC мс
+const mskLocal = (ms) => new Date(ms + MSK).toISOString().slice(0, 16);
+const fromMskLocal = (v) => (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) ? Date.parse(`${v.slice(0, 16)}:00Z`) - MSK : NaN);
+
+// рефоводам платят обычно с одного и того же кошелька — помним его в браузере
+function lastRefWallet() {
+  try { return localStorage.getItem('refWallet'); } catch { return null; /* приватный режим — без подсказки */ }
+}
+
+function openRefBook(ref) {
+  const p = refData.payouts.find((x) => x.ref === ref);
+  if (!p) return;
+  refTarget = { p, at0: mskLocal(p.at), confirmRate: false };
+  const f = $('#refForm');
+  f.reset();
+  $('#refError').hidden = true;
+  $('#refDesc').textContent = `${p.referrer} · ${rub(p.amount)} · ${isoDay(p.paidOn)}${p.sentAmount && p.sentCurrency ? ` · отправлено ${(p.sentAmount / MICRO).toLocaleString('ru-RU', { maximumFractionDigits: 6 })} ${p.sentCurrency}` : p.method ? ` · ${p.method}` : ''}${p.note ? ` · ${p.note}` : ''}`;
+  // свои кошельки — первыми: рефоводам платят с них, а не из кабинетов платёжек VPN
+  const wallets = S.wallets.filter((w) => !w.archived && w.role !== 'partner').sort((a, b) => !!a.role - !!b.role);
+  f.walletId.innerHTML = wallets.map((w) => `<option value="${w.id}">${esc(w.name)} · ${esc(w.currency)}</option>`).join('');
+  // кошелёк — в валюте отправки: тот, с которого проводили в прошлый раз, иначе первый такой
+  const fits = wallets.filter((w) => w.currency === (p.sentCurrency ?? 'RUB'));
+  const own = fits.find((w) => String(w.id) === lastRefWallet()) ?? fits[0] ?? wallets.find((w) => String(w.id) === lastRefWallet());
+  if (own) f.walletId.value = String(own.id);
+  f.at.value = refTarget.at0;
+  syncRefWallet();
+  $('#refDlg').showModal();
+  (f.amount.readOnly || f.amount.value ? f.fee : f.amount).focus();
+}
+
+// сменили кошелёк — «отправлено» заново: рубли — ровно выплата, валюта отправки — из аналитики,
+// иная — пусто: сколько ушло на самом деле, знает только владелец (по курсу дня не подставляем)
+function syncRefWallet() {
+  const f = $('#refForm');
+  const { p } = refTarget;
+  const w = S.wallets.find((x) => String(x.id) === f.walletId.value);
+  if (!w) return;
+  const rubles = w.currency === 'RUB';
+  $('#refAmountLabel').firstChild.textContent = `Отправлено, ${rubles ? '₽' : w.currency}`;
+  $('#refFeeLabel').firstChild.textContent = `Комиссия перевода, ${rubles ? '₽' : w.currency}`;
+  f.amount.readOnly = rubles;
+  f.amount.placeholder = rubles ? '' : 'сколько ушло рефоводу';
+  f.amount.value = rubles ? moneyStr(p.amount) : p.sentCurrency === w.currency && p.sentAmount ? String(p.sentAmount / MICRO).replace('.', ',') : '';
+  syncRef();
+}
+
+// что запишется: рубли расхода — выплата + комиссия по курсу этой же выплаты; и предупреждение об «Остатке»
+function syncRef() {
+  const f = $('#refForm');
+  const { p } = refTarget;
+  refTarget.confirmRate = false;
+  $('#refAsk').hidden = true;
+  const w = S.wallets.find((x) => String(x.id) === f.walletId.value);
+  if (!w) return;
+  const amount = parseMoney(f.amount.value);
+  const fee = f.fee.value.trim() === '' ? 0 : parseMoney(f.fee.value);
+  const pct = S.projects.find((x) => x.code === 'vpn')?.partnerPct ?? 0;
+  if (!amount || fee == null) {
+    $('#refHint').textContent = amount ? '' : 'Впишите, сколько отправлено рефоводу, — по нему считается курс выплаты.';
+  } else {
+    const rate = p.amount / amount;
+    const feeRub = fee ? toRubC(fee, rate) : 0;
+    const gross = p.amount + feeRub;
+    $('#refHint').textContent = [
+      `Расход «Рефоводы VPN»: ${rub(gross)}${fee ? ` — выплата ${rub(p.amount)} и комиссия ${rub(feeRub)}` : ''}.`,
+      w.currency === 'RUB' ? '' : `Курс выплаты — ${rate.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ₽ за ${w.currency}; с кошелька уйдёт ${amt(amount + fee, w.currency)}.`,
+      pct ? `Партнёр несёт ${pct}% — ${rub(Math.round((gross * pct) / 100 / 10_000) * 10_000)}.` : '',
+    ].filter(Boolean).join(' ');
+  }
+  // Раньше «Остатка» — не ошибка: вписанный остаток уже без этих денег, и поправка их
+  // поглотит. Ошибкой было бы сдвинуть время за «Остаток» — выплата списалась бы дважды.
+  const at = fromMskLocal(f.at.value);
+  const adj = refData.adjustAt[w.id];
+  const early = Number.isFinite(at) && adj != null && at <= adj;
+  $('#refWarn').hidden = !early;
+  if (early) $('#refWarn').textContent = `Перевод раньше «Остатка» ${stamp(adj)}. Если остаток вписан уже после перевода — оставьте время: остаток кошелька не изменится. Если перевод был позже — поставьте его настоящее время.`;
+}
+
+async function submitRef() {
+  const f = $('#refForm');
+  const { p, at0, confirmRate } = refTarget;
+  // время не трогали — уходит момент из аналитики как есть, с секундами
+  const at = f.at.value === at0 ? p.at : fromMskLocal(f.at.value);
+  if (!Number.isFinite(at)) throw new Error('нужно время перевода');
+  const r = await api('/api/vpn/referrer-payouts/book', {
+    method: 'POST',
+    body: JSON.stringify({ ref: p.ref, walletId: f.walletId.value, amount: f.amount.value, fee: f.fee.value, at, confirmRate }),
+  });
+  try { localStorage.setItem('refWallet', f.walletId.value); } catch { /* приватный режим — кошелёк не запомнится */ }
+  $('#refDlg').close();
+  await load();
+  toast(`Проведена: расход ${rub(r.grossRub)}`);
 }
 
 function openPay(ref) {
@@ -1627,7 +1772,7 @@ function opLine(o) {
       ? ['платил партнёр', o.paidCurrency && o.paidCurrency !== 'RUB' ? amt(o.paidAmount, o.paidCurrency) : ''].filter(Boolean).join(' · ')
       : [wallet && esc(wallet.name), o.kind === 'income' && o.feeRub ? `комиссия ${rub(o.feeRub)}` : '', wallet && wallet.currency !== 'RUB' && a ? amt(Math.abs(a.amount), wallet.currency) : ''].filter(Boolean).join(' · ');
   }
-  const meta = [OP_LABEL[o.kind], o.projectId && o.kind !== 'payout' && o.kind !== 'payin' ? esc(nameOf(S.projects, o.projectId)) : '', esc(o.note), o.source === 'botprivat' ? 'авто · ботприват' : o.source === 'ads' ? 'сделка рекламы' : o.source === 'vpn' ? 'авто · VPN' : ''].filter(Boolean).join(' · ');
+  const meta = [OP_LABEL[o.kind], o.projectId && o.kind !== 'payout' && o.kind !== 'payin' ? esc(nameOf(S.projects, o.projectId)) : '', esc(o.note), o.source === 'botprivat' ? 'авто · ботприват' : o.source === 'ads' ? 'сделка рекламы' : o.source === 'vpn' ? 'авто · VPN' : o.source === 'referrers' ? 'из аналитики' : ''].filter(Boolean).join(' · ');
   return `<div class="op"><span class="when">${day(o.at)}</span><div class="what"><b>${title}</b><small>${meta}</small></div><div class="sum">${sum}<small>${sub}</small></div><button class="del" type="button" data-del="${o.id}" aria-label="Удалить операцию">×</button></div>`;
 }
 
@@ -1641,9 +1786,10 @@ async function load() {
   ]);
   S = state;
   deals = ads;
-  [vpnRows, vpnSkipped, welcomeRows, incomeRows, recurringRows, peopleRows] = await Promise.all([
+  [vpnRows, vpnSkipped, refData, welcomeRows, incomeRows, recurringRows, peopleRows] = await Promise.all([
     api('/api/vpn/unsorted'),
     api('/api/vpn/skipped'),
+    api('/api/vpn/referrer-payouts'),
     api('/api/welcome'),
     api(byYear ? `/api/income?year=${year}` : `/api/income?month=${month}`),
     api(`/api/recurring?month=${recMonth()}`),
@@ -1680,6 +1826,7 @@ async function load() {
   renderRecurring();
   renderVpn();
   renderVpnSkipped();
+  renderReferrers();
   renderPartner();
   renderWallets();
   $('#report').innerHTML = byYear ? yearHtml(report) : reportHtml(report);
@@ -1704,7 +1851,8 @@ const walletOpts = () => S.wallets.filter((w) => !w.archived).map((w) => `<optio
 const todayIso = () => new Date(Date.now() + MSK).toISOString().slice(0, 10);
 
 function renderOpFields() {
-  const cats = (kind) => S.categories.filter((c) => c.kind === kind);
+  // «Рефоводы VPN» пишет только «Провести» на экране VPN: руками расход остался бы без выплаты из аналитики
+  const cats = (kind) => S.categories.filter((c) => c.kind === kind && c.code !== 'vpn_referrers');
   const date = `<label>Дата<input type="date" name="date" value="${todayIso()}" required></label>`;
   const note = `<label class="wide">Заметка<input name="note" maxlength="500" placeholder="необязательно"></label>`;
   const rate = (name = 'rate', label = 'Курс к ₽') => `<label data-rate="${name}">${label}<input name="${name}" inputmode="decimal" placeholder="текущий"></label>`;
@@ -2274,6 +2422,71 @@ $('#vpn').addEventListener('click', (e) => {
   if (!b) return;
   if (b.dataset.vone === 'skip' && !confirm('Не учитывать эту оплату? В доход она не пойдёт.')) return;
   resolveVpn([b.dataset.ref], b.dataset.vone, b.parentElement.querySelectorAll('button'));
+});
+$('#refPayouts').addEventListener('click', async (e) => {
+  const book = e.target.closest('[data-rbook]');
+  if (book) return openRefBook(book.dataset.rbook);
+  const del = e.target.closest('[data-rdel]');
+  if (!del || !confirm('Удалить операцию отменённой выплаты? Деньги вернутся на кошелёк в учёте, расчёт с партнёром пересчитается.')) return;
+  del.disabled = true;
+  try {
+    await api(`/api/operations/${del.dataset.rdel}`, { method: 'DELETE' });
+    await load();
+    toast('Операция удалена');
+  } catch (err) {
+    toast(err.message);
+    await load().catch(() => {});
+  }
+});
+$('#refForm').addEventListener('change', (e) => {
+  if (e.target.name === 'walletId') syncRefWallet();
+});
+$('#refForm').addEventListener('input', (e) => {
+  if (e.target.name !== 'walletId') syncRef();
+});
+const refFail = (err) => {
+  // курс выплаты далёк от известного — сервер переспрашивает, а не отказывает
+  if (err.code === 'rate_far') {
+    $('#refAskText').textContent = `${err.message}.`;
+    $('#refAsk').hidden = false;
+    return;
+  }
+  $('#refError').textContent = err.message;
+  $('#refError').hidden = false;
+};
+$('#refForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#refError').hidden = true;
+  const btn = e.submitter;
+  if (btn) btn.disabled = true;
+  try {
+    await submitRef();
+  } catch (err) {
+    refFail(err);
+    // «уже проведена», «отменена в аналитике» — список на странице устарел
+    if (err.status === 409 || err.status === 404) await load().catch(() => {});
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+$('#refAskYes').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  $('#refError').hidden = true;
+  refTarget.confirmRate = true;
+  try {
+    await submitRef();
+  } catch (err) {
+    $('#refAsk').hidden = true;
+    refFail(err);
+  } finally {
+    refTarget.confirmRate = false;
+    btn.disabled = false;
+  }
+});
+$('#refAskNo').addEventListener('click', () => {
+  $('#refAsk').hidden = true;
+  $('#refForm').amount.select();
 });
 $('#vpnSkipped').addEventListener('click', (e) => {
   const b = e.target.closest('[data-vrestore]');

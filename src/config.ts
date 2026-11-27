@@ -22,6 +22,8 @@ export interface Config {
   analytics: { url: string; key: string; since: number } | null;
   /** имя проекта VPN в tg-analytics — оплаты VPN оттуда; null — выключены */
   vpnProject: string | null;
+  /** ключ, по которому tg-analytics забирает оплату своих сделок (GET /feed/ad-payments); null — выдачи нет */
+  feedKey: string | null;
 }
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -78,6 +80,11 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const vpnProject = (env.VPN_PROJECT ?? '').trim() || null;
   if (vpnProject && !(env.ANALYTICS_URL ?? '').trim()) problems.push('VPN_PROJECT — оплаты VPN берутся из tg-analytics: заполните ANALYTICS_URL и ANALYTICS_KEY');
 
+  // Обратный ключ: с ним аналитика читает, оплачены ли её сделки. Свой, не
+  // ANALYTICS_KEY: тот открывает аналитику для «Денег», этот — «Деньги» для неё.
+  const feedKey = (env.ANALYTICS_FEED_KEY ?? '').trim() || null;
+  if (feedKey && feedKey.length < 32) problems.push('ANALYTICS_FEED_KEY — ключ для tg-analytics (32+ знаков; сгенерировать: openssl rand -hex 32)');
+
   if (problems.length) throw new Error(`Настройки не заполнены:\n- ${problems.join('\n- ')}`);
-  return { port, dbPath: env.DB_PATH || './data/finance.db', botToken, botUsername, ownerIds, botPolling, reminderHour, publicUrl, botprivat, analytics, vpnProject };
+  return { port, dbPath: env.DB_PATH || './data/finance.db', botToken, botUsername, ownerIds, botPolling, reminderHour, publicUrl, botprivat, analytics, vpnProject, feedKey };
 }

@@ -26,13 +26,17 @@ import { createWelcome, deleteFix, deleteWelcome, deleteWelcomeLink, fixWelcome,
 import { createPerson, mergePeople, renamePerson } from './people.js';
 import { closeDebt, debtTotals, deletePayment, offsetPerson, payPerson, personDebt, personDebts } from './debts.js';
 import { expectedSeries } from './expected.js';
+import { adPaymentsFeed, feedKeyOk } from './feed.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 export interface AppDeps {
   db: Db;
-  /** vpnProject — необязательный: без него выплаты рефоводам не проводятся (referrers.ts) */
-  config: Pick<Config, 'botToken' | 'botUsername' | 'ownerIds'> & { vpnProject?: string | null };
+  /**
+   * vpnProject — необязательный: без него выплаты рефоводам не проводятся (referrers.ts);
+   * feedKey — тоже: без него выдачи для аналитики нет (feed.ts)
+   */
+  config: Pick<Config, 'botToken' | 'botUsername' | 'ownerIds'> & { vpnProject?: string | null; feedKey?: string | null };
   fetchRate: RateFetcher;
   now?: () => number;
 }
@@ -81,6 +85,22 @@ export function createApp({ db, config, fetchRate, now = Date.now }: AppDeps) {
     dropSession(db, req.cookies?.[SESSION_COOKIE]);
     res.clearCookie(SESSION_COOKIE);
     res.json({ ok: true });
+  });
+
+  // --- выдача для tg-analytics ----------------------------------------------
+  // Вне /api: там только сессия владельца, а это — сервис со своим ключом, и
+  // пускает он ровно к этому снимку. Ключ не задан — выдачи нет вовсе.
+  app.get('/feed/ad-payments', (req, res) => {
+    const key = config.feedKey;
+    if (!key) {
+      res.status(404).json({ error: 'выдача для аналитики выключена (ANALYTICS_FEED_KEY)' });
+      return;
+    }
+    if (!feedKeyOk(req.get('x-api-key'), key)) {
+      res.status(401).json({ error: 'нужен ключ' });
+      return;
+    }
+    res.json(adPaymentsFeed(db, now()));
   });
 
   const requireOwner = (req: Request, res: Response, next: NextFunction) => {
